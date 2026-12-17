@@ -328,6 +328,10 @@ class CRM_Core_ManagedEntities {
         $this->deleteManagedRecord($oldItem['id']);
       }
     }
+    // The old record's entity is gone and the new record exists: the old record is just left over.
+    elseif (!empty($oldItem['id'])) {
+      $this->deleteManagedRecord($oldItem['id']);
+    }
   }
 
   /**
@@ -725,16 +729,29 @@ class CRM_Core_ManagedEntities {
     }
     // Handle managed item migrations. E.g. changed module or name.
     foreach ($declarations as $declaration) {
-      if (isset($declaration['replaces'])) {
-        // Merge oldInfo with declaration to include missing keys.
-        $oldInfo = $declaration['replaces'] + $declaration;
-        $oldKey = "{$oldInfo['module']}_{$oldInfo['name']}_{$oldInfo['entity']}";
+      if (!empty($declaration['replaces'])) {
         $newKey = "{$declaration['module']}_{$declaration['name']}_{$declaration['entity']}";
-        if (isset($plan[$oldKey])) {
+        // 'replaces' is one former location (e.g. ['module' => 'old_ext']) or a list of them, for an
+        // entity that has moved more than once: a site may be upgrading from any of them.
+        $formerLocations = isset($declaration['replaces'][0]) ? $declaration['replaces'] : [$declaration['replaces']];
+        // The former records this site has. The destination itself is skipped: an entity can move back.
+        $oldKeys = [];
+        foreach ($formerLocations as $replaces) {
+          // Merge oldInfo with declaration to include missing keys.
+          $oldInfo = $replaces + $declaration;
+          $oldKey = "{$oldInfo['module']}_{$oldInfo['name']}_{$oldInfo['entity']}";
+          if ($oldKey !== $newKey && isset($plan[$oldKey])) {
+            $oldKeys[] = $oldKey;
+          }
+        }
+        // Only one former record takes over: one that still has its entity, if any
+        usort($oldKeys, fn($a, $b) => empty($plan[$a]['entity_id']) <=> empty($plan[$b]['entity_id']));
+        foreach ($oldKeys as $i => $oldKey) {
           $plan[$oldKey]['managed_action'] = 'migrate';
-          $plan[$oldKey]['replacement'] = $plan[$newKey];
+          // Any others are leftovers, as when the new record already exists
+          $plan[$oldKey]['replacement'] = $i ? ['managed_action' => 'update'] + $plan[$newKey] : $plan[$newKey];
           // Old item exists but new one does not. Do a switcheroo & the new one will take its place.
-          if (!empty($plan[$oldKey]['entity_id']) && $plan[$newKey]['managed_action'] === 'create') {
+          if (!$i && !empty($plan[$oldKey]['entity_id']) && $plan[$newKey]['managed_action'] === 'create') {
             $plan[$newKey]['managed_action'] = 'update';
             $plan[$newKey]['id'] = $plan[$oldKey]['id'];
             $plan[$newKey]['entity_id'] = $plan[$oldKey]['entity_id'];
